@@ -86,7 +86,7 @@ def sample_turning_kernel(turning_kernel, phi, target_angle):
     return dphi_sample, speed_sample
 
 
-def load_behavior_parameters(measurement="Artemia_0805", condition="still"):
+def load_behavior_parameters(measurement="Artemia_0805", condition="calm"):
     """
     Function to load behavioral parameters from experimental data for plankton swimming simulations.
 
@@ -122,7 +122,7 @@ def load_behavior_parameters(measurement="Artemia_0805", condition="still"):
 
 # %% load behavioral parameters and set up simulation parameters
 measurement = "Artemia_0805"
-condition = "still"  # "still", "breeze", or "stormy"
+condition = "calm"  # "calm", "moderate", or "rough"
 behavioral_params = load_behavior_parameters(measurement=measurement, condition=condition)  # resolves data/<measurement> itself
 
 ### Simulation parameters

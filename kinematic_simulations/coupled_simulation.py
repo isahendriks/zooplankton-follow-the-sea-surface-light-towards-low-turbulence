@@ -4,8 +4,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.animation import FuncAnimation, PillowWriter
 
 _THIS_DIR = Path(__file__).parent
 
@@ -237,87 +235,7 @@ def couple_plankton(field_params, turning_kernel, initial_headings, tank_size, t
 
     return stored_positions, T_end
 
-def animate_plankton(stored_positions, T_end, tank_size, fps, N_plankton, epsilon_si, field_params, N_quiver=20, trail_length=20, gif_name=None):
-    """
-    Animates the stored plankton trajectories together with the turbulence velocity field and
-    saves the result as a .gif. Mirrors swimming_behavior.py's animation (scatter of current
-    positions + fading trails) combined with turbulence_model.py's quiver-plot animation.
-    """
-
-    frame_indices = np.arange(0, T_end, 1)  # Indices of frames to include in the animation
-
-    fig, ax = plt.subplots(figsize=(6, 6))
-
-    quiver = None
-    if field_params is not None:
-        x_grid = np.linspace(0, tank_size, N_quiver)
-        y_grid = np.linspace(0, tank_size, N_quiver)
-        X, Y = np.meshgrid(x_grid, y_grid)
-        grid_positions = np.stack([X.ravel(), Y.ravel()], axis=-1)
-
-        # Precompute the coarse quiver field for every stored frame (cheap: N_quiver^2 points x T_end)
-        U = np.zeros((T_end, N_quiver, N_quiver))
-        V = np.zeros((T_end, N_quiver, N_quiver))
-        for frame in range(T_end):
-            t_phys = frame / fps
-            vx, vy = velocity_at(field_params, grid_positions, t_phys)
-            U[frame] = vx.reshape(N_quiver, N_quiver)
-            V[frame] = vy.reshape(N_quiver, N_quiver)
-
-        speeds = np.sqrt(U**2 + V**2)
-        typical_speed = np.percentile(speeds, 90)  # robust to rare large spikes
-        grid_spacing = X[0, 1] - X[0, 0]
-        arrow_scale = typical_speed / (0.8 * grid_spacing)
-
-        quiver = ax.quiver(X, Y, U[0], V[0], scale=arrow_scale, scale_units='xy', pivot='mid', color='blue', alpha=0.4)
-        quiver_legend = ax.quiverkey(quiver, X=0.9, Y=1.05, U=typical_speed, label=f"{typical_speed:.2f} mm/s", labelpos='E', color='blue')
-
-    title = ax.set_title("T = 0 s")
-    ax.set_xlabel("x [mm]")
-    ax.set_ylabel("y [mm]")
-
-    scat = ax.scatter(stored_positions[:, 0, 0], stored_positions[:, 1, 0], c='black', s=30, alpha=0.5, zorder=3, label='Plankton')
-    trails = [ax.plot([], [], '-', linewidth=1, color="black", alpha=0.5)[0] for _ in range(N_plankton)]
-    ax.set_xlim(0, tank_size)
-    ax.set_ylim(0, tank_size)
-
-    if quiver is not None:
-        ax.legend(handles=[quiver_legend, scat], loc='upper left', bbox_to_anchor=(0, 1.15), ncol=2)
-    else:
-        ax.legend(loc='upper left')
-
-    def update(frame):
-        print(f"\rProcessing frame {frame}/{T_end} ...", end='', flush=True)
-
-        title.set_text(f"T = {frame/fps:.2f} s")
-        if quiver is not None:
-            quiver.set_UVC(U[frame], V[frame])
-        scat.set_offsets(np.c_[stored_positions[:, 0, frame], stored_positions[:, 1, frame]])
-
-        start = max(0, frame - trail_length)
-        for i in range(N_plankton):
-            trails[i].set_data(stored_positions[i, 0, start:frame+1], stored_positions[i, 1, start:frame+1])
-
-        artists = (scat, title, *trails)
-        return (quiver, *artists) if quiver is not None else artists
-
-    anim = FuncAnimation(fig, update, frames=frame_indices, interval=50, blit=True)
-
-    if gif_name is not None:
-        anim.save(gif_name, writer=PillowWriter(fps=fps))
-
-    else:
-        gif_path = f"plankton_epsilon_{epsilon_si:.1e}.gif"
-        anim.save(gif_path, writer=PillowWriter(fps=fps))
-    plt.close(fig)
-
-    print(f"\nAnimation saved as {gif_name if gif_name is not None else gif_path}.")
-
-#%% Set the parameters for single simulation run (one species/condition/epsilon/trial) and run it
-
-measurement = "BarnacleLarvae_2102"  # which behavioral dataset (species/date) in data/ to use for the turning kernel
-
-### Simulation parameters
+#%% Simulation parameters (used for every species, condition, epsilon and trial)
 tank_size = 90
 fps = 10 # temporal resolution [fps]
 t_simulation = 120 # total length of simulation [s]
@@ -340,99 +258,6 @@ epsilon_values = [0, 1*10**(-13.5), 1e-13, 1*10**(-12.5),1e-12, 1*10**(-11.5),1e
 
 N_trials = 50
 
-MAKE_GIF = False  # if True, save one .gif animation from that epsilon's first trial
-
-#%% Run the simulation for each epsilon value and store the results
-mean_upward_velocities_full = np.zeros((len(epsilon_values), N_trials))
-circular_variances_full = np.zeros((len(epsilon_values), N_trials))
-weighted_circular_variances_full = np.zeros((len(epsilon_values), N_trials))
-orientation_counts_full = np.zeros((len(epsilon_values), N_trials, len(ORIENTATION_BIN_EDGES) - 1), dtype=int)
-n_steps_full = np.zeros((len(epsilon_values), N_trials), dtype=int)
-std_upward_velocities = []
-mean_upward_velocities = []
-stored_positions_by_epsilon = {}  # trajectories of the first trial per epsilon, as an example (all trials would be ~4 GB)
-
-condition = "breeze"  # which experimental condition's trajectories to use: "still", "breeze", or "stormy"
-behavior = load_behavior_parameters(measurement, condition=condition)  # load_behavior_parameters builds "data/" + measurement itself
-turning_kernel = behavior["turning_kernel"]
-initial_headings = behavior["initial_headings"]
-
-for e_idx, epsilon_si in enumerate(epsilon_values):
-    mean_upward_velocity_trials = []
-    for trial in range(N_trials):  # run multiple trials for each epsilon to average out stochasticity
-        print(f"\nSimulating for epsilon = {epsilon_si:.1e} m^2/s^3 ... trial {trial + 1}/{N_trials}")
-
-        # Convert to mm2/s^3 for the simulation
-        epsilon = epsilon_si * 1e6 
-        nu = nu_si * 1e6
-
-        if epsilon_si == 0:
-            print("Running behavior-only control (no turbulence).")
-            set_turbulence = False
-            field_params = None  # No turbulence field needed for the control case
-        else:
-            set_turbulence = True
-            field_params = generate_field_params(epsilon, nu, N_modes, L)
-
-        # Run the actual simulation and couple the fields
-        stored_positions, T_end = couple_plankton(
-            field_params, turning_kernel, initial_headings, tank_size, timesteps, fps,
-            N_plankton, set_turbulence=set_turbulence,
-        )
-
-        # Calculate mean upward velocity and circular variance, same parameters and filtering as used for the experimental data analysis
-        stats = trajectory_statistics(stored_positions, T_end, fps)
-        mean_upward_velocity = stats["mean_upward_velocity"]
-        circular_variances_full[e_idx, trial] = stats["circular_variance"]
-        weighted_circular_variances_full[e_idx, trial] = stats["speed_weighted_circular_variance"]
-        orientation_counts_full[e_idx, trial] = stats["orientation_counts"]
-        n_steps_full[e_idx, trial] = stats["n_steps"]
-
-        print(f"Mean upward velocity of plankton for epsilon = {epsilon_si:.1e}: {mean_upward_velocity:.4f} mm/s, "
-              f"V = {stats['circular_variance']:.3f}", end = '\r', flush=True)
-        mean_upward_velocity_trials.append(mean_upward_velocity)
-        if trial == 0:
-            stored_positions_by_epsilon[epsilon_si] = stored_positions
-
-        if MAKE_GIF and trial == 0:  # one representative gif per epsilon, from its first trial
-            gif_name = f"coupledsim_{condition}_{epsilon_si:.1e}_{Path(measurement).name}.gif"
-            animate_plankton(stored_positions, T_end, tank_size, fps, N_plankton, epsilon_si, field_params, gif_name)
-
-    # Average the results across all trials for this epsilon (ddof=1, as across tanks in Trajectory Analysis)
-    mean_upward_velocity = np.mean(mean_upward_velocity_trials)
-    std_upward_velocity = np.std(mean_upward_velocity_trials, ddof=1)
-
-    print(f"Average mean upward velocity for epsilon = {epsilon_si:.1e}: {mean_upward_velocity:.4f} mm/s ± {std_upward_velocity:.4f} mm/s, "
-          f"V = {np.mean(circular_variances_full[e_idx]):.3f} ± {np.std(circular_variances_full[e_idx], ddof=1):.3f}")
-    mean_upward_velocities.append(mean_upward_velocity)
-    mean_upward_velocities_full[e_idx, :] = mean_upward_velocity_trials
-    std_upward_velocities.append(std_upward_velocity)
-
-### Save the results for later analysis or plotting
-results = {
-    "epsilon_values": epsilon_values,
-    "mean_upward_velocities": mean_upward_velocities,
-    "std_upward_velocities": std_upward_velocities,
-    "mean_upward_velocities_full": mean_upward_velocities_full,
-    "circular_variances_full": circular_variances_full,
-    "mean_circular_variances": np.mean(circular_variances_full, axis=1),
-    "std_circular_variances": np.std(circular_variances_full, axis=1, ddof=1),
-    "weighted_circular_variances_full": weighted_circular_variances_full,
-    "mean_weighted_circular_variances": np.mean(weighted_circular_variances_full, axis=1),
-    "std_weighted_circular_variances": np.std(weighted_circular_variances_full, axis=1, ddof=1),
-    "orientation_counts_full": orientation_counts_full,
-    "orientation_bin_edges": ORIENTATION_BIN_EDGES,
-    "n_steps_full": n_steps_full,
-    "stored_positions_by_epsilon": stored_positions_by_epsilon,
-}
-
-measurement_name = Path(measurement).name  # e.g. "Artemia_0805"
-filename = Path(f"plankton_turbulence_results_{measurement_name}_{condition}.pkl")
-
-if filename.exists():
-    print(f"Warning: Overwriting existing results file {filename}.")
-with open(filename, "wb") as f:
-    pickle.dump(results, f)
 
 #%% Function: run every epsilon N trials for each condition and save results per condition
 def run_and_save_conditions(measurement, conditions, progress=None):
@@ -507,10 +332,6 @@ def run_and_save_conditions(measurement, conditions, progress=None):
                     stored_positions_by_epsilon[epsilon_si] = stored_positions
                 progress["done"] += 1
 
-                if MAKE_GIF and trial == 0:  # one representative gif per epsilon, from its first trial
-                    gif_name = f"coupledsim_{condition}_{epsilon_si:.1e}_{measurement_name}.gif"
-                    animate_plankton(stored_positions, T_end, tank_size, fps, N_plankton, epsilon_si, field_params, gif_name)
-
             # Average the results across all trials for this epsilon (ddof=1, as across tanks in Trajectory Analysis)
             mean_upward_velocity = np.mean(mean_upward_velocity_trials)
             std_upward_velocity = np.std(mean_upward_velocity_trials, ddof=1)
@@ -554,7 +375,7 @@ def run_and_save_conditions(measurement, conditions, progress=None):
 #%% Rerun ALL simulations
 
 all_measurements = ["Artemia_0805", "Cladocerans_2605", "BarnacleLarvae_2102"]
-all_conditions = ["still", "breeze", "stormy"]
+all_conditions = ["calm", "moderate", "rough"]
 
 progress = {"start": time.time(), "total": len(all_measurements) * len(all_conditions) * len(epsilon_values) * N_trials, "done": 0}
 

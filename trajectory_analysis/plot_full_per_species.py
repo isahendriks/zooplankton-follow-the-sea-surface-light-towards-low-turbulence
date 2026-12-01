@@ -1,8 +1,5 @@
 #%% Import packages
 import os
-os.chdir(r"C:\Users\IsaH\Documents\Github\Point-light-source\Tracking")
-
-import os
 import numpy as np
 import pandas as pd
 import matplotlib as mpl
@@ -28,7 +25,6 @@ mpl.rcParams['mathtext.bf'] = 'Arial:bold'
 import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib.patches import Rectangle
-from post_processing_functions import *
 import pickle
 from scipy.stats import gaussian_kde
 from statsmodels.stats.multicomp import pairwise_tukeyhsd
@@ -113,11 +109,10 @@ def circular_variance(theta, weights=None):
     return 1 - R
 
 # Load path
-path_to_tracking_data = r"\\lces1133cs.uw.lu.se\LU24A1047-PLS$\TrackingData" #Research data folder
+path_to_tracking_data = "TrackingData"  # same data folder as in load_and_save.py
 
 #%% Prepare data for plot
 TEST = False # Set to True for a quick test run: densities from 100 random frames only and figures are not saved
-per_traj = False # Set to True to use per-trajectory data, False for per-frame data
 WEIGHTED_POLAR = True # Set to True to weight the polar histograms by speed (direction of the distance travelled)
 WEIGHTED_VERT = False # Set to True to weight the vertical histograms by speed (counts the vertical speed twice)
 SMOOTH_DY = True # Set to True to smooth the dy values with a rolling mean (window=5 frames) before plotting
@@ -133,15 +128,15 @@ measurement = 'Artemia_0805'
 ### Load data
 path_to_trajectories = os.path.join(path_to_tracking_data, measurement, 'trajectories_scaled')
 
-df_still = pickle.load(open(os.path.join(path_to_trajectories, 'traj_still_scaled.pkl'), 'rb'))
-df_breeze = pickle.load(open(os.path.join(path_to_trajectories, 'traj_breeze_scaled.pkl'), 'rb'))
-df_stormy = pickle.load(open(os.path.join(path_to_trajectories, 'traj_stormy_scaled.pkl'), 'rb'))
-df_nothing = pickle.load(open(os.path.join(path_to_trajectories, 'traj_nothing_scaled.pkl'), 'rb'))
+df_calm = pickle.load(open(os.path.join(path_to_trajectories, 'traj_calm_scaled.pkl'), 'rb'))
+df_moderate = pickle.load(open(os.path.join(path_to_trajectories, 'traj_moderate_scaled.pkl'), 'rb'))
+df_rough = pickle.load(open(os.path.join(path_to_trajectories, 'traj_rough_scaled.pkl'), 'rb'))
+df_control = pickle.load(open(os.path.join(path_to_trajectories, 'traj_control_scaled.pkl'), 'rb'))
 
-df_still = add_smooth_dy(df_still)
-df_breeze = add_smooth_dy(df_breeze)
-df_stormy = add_smooth_dy(df_stormy)
-df_nothing = add_smooth_dy(df_nothing)
+df_calm = add_smooth_dy(df_calm)
+df_moderate = add_smooth_dy(df_moderate)
+df_rough = add_smooth_dy(df_rough)
+df_control = add_smooth_dy(df_control)
 
 path_to_figure_savelocation = os.path.join(path_to_tracking_data, "manus_figures", 'verthist_polarhist_perframe_combined')
 path_to_figure_savelocation_overlay = os.path.join(path_to_tracking_data, "manus_figures", 'verthist_polarhist_perframe_overlay')
@@ -154,8 +149,8 @@ os.makedirs(path_to_figure_savelocation, exist_ok=True)
 os.makedirs(path_to_figure_savelocation_overlay, exist_ok=True)
 ### Calculate mean and standard error for each treatment
 # Define treatments
-treatments = ['still', 'breeze', 'stormy', 'control']
-conditions = ['still', 'breeze', 'stormy']
+treatments = ['calm', 'moderate', 'rough', 'control']
+conditions = ['calm', 'moderate', 'rough']
 
 if measurement == 'Cladocerans_2605':
     tanks = [1, 2, 3, 4, 5]
@@ -163,28 +158,28 @@ else:
     tanks = [1, 2, 3]
 
 # Extract data for each treatment
-still_means = [np.mean(df_still['dy'][df_still['tank'] == tank]) for tank in tanks]
-breeze_means = [np.mean(df_breeze['dy'][df_breeze['tank'] == tank]) for tank in tanks]
-stormy_means = [np.mean(df_stormy['dy'][df_stormy['tank'] == tank]) for tank in tanks]
-control_means = [np.mean(df_nothing['dy'][df_nothing['tank'] == tank]) for tank in tanks]
+calm_means = [np.mean(df_calm['dy'][df_calm['tank'] == tank]) for tank in tanks]
+moderate_means = [np.mean(df_moderate['dy'][df_moderate['tank'] == tank]) for tank in tanks]
+rough_means = [np.mean(df_rough['dy'][df_rough['tank'] == tank]) for tank in tanks]
+control_means = [np.mean(df_control['dy'][df_control['tank'] == tank]) for tank in tanks]
 
 ### Calculate mean and standard error for each treatment
-means = [np.mean(still_means), np.mean(breeze_means), np.mean(stormy_means), np.mean(control_means)]
-STDs = [np.std(still_means), np.std(breeze_means), np.std(stormy_means), np.std(control_means)]
+means = [np.mean(calm_means), np.mean(moderate_means), np.mean(rough_means), np.mean(control_means)]
+STDs = [np.std(calm_means), np.std(moderate_means), np.std(rough_means), np.std(control_means)]
  
 # create dataframe for plotting
 if SMOOTH_DY:
-    data = {'dy': np.concatenate([df_still['smooth_dy'].values, df_breeze['smooth_dy'].values, df_stormy['smooth_dy'].values]),
-            'speed': np.concatenate([df_still['speed'].values, df_breeze['speed'].values, df_stormy['speed'].values]),
-            'orientation': np.concatenate([df_still['orientation'].values, df_breeze['orientation'].values, df_stormy['orientation'].values]),
-            'tank': np.concatenate([df_still['tank'].values, df_breeze['tank'].values, df_stormy['tank'].values]),
-            'Condition': ['still'] * len(df_still) + ['breeze'] * len(df_breeze) + ['stormy'] * len(df_stormy)}
+    data = {'dy': np.concatenate([df_calm['smooth_dy'].values, df_moderate['smooth_dy'].values, df_rough['smooth_dy'].values]),
+            'speed': np.concatenate([df_calm['speed'].values, df_moderate['speed'].values, df_rough['speed'].values]),
+            'orientation': np.concatenate([df_calm['orientation'].values, df_moderate['orientation'].values, df_rough['orientation'].values]),
+            'tank': np.concatenate([df_calm['tank'].values, df_moderate['tank'].values, df_rough['tank'].values]),
+            'Condition': ['calm'] * len(df_calm) + ['moderate'] * len(df_moderate) + ['rough'] * len(df_rough)}
 else:
-    data = {'dy': np.concatenate([df_still['dy'].values, df_breeze['dy'].values, df_stormy['dy'].values]),
-        'speed': np.concatenate([df_still['speed'].values, df_breeze['speed'].values, df_stormy['speed'].values]),
-        'orientation': np.concatenate([df_still['orientation'].values, df_breeze['orientation'].values, df_stormy['orientation'].values]),
-        'tank': np.concatenate([df_still['tank'].values, df_breeze['tank'].values, df_stormy['tank'].values]),
-        'Condition': ['still'] * len(df_still) + ['breeze'] * len(df_breeze) + ['stormy'] * len(df_stormy)}
+    data = {'dy': np.concatenate([df_calm['dy'].values, df_moderate['dy'].values, df_rough['dy'].values]),
+        'speed': np.concatenate([df_calm['speed'].values, df_moderate['speed'].values, df_rough['speed'].values]),
+        'orientation': np.concatenate([df_calm['orientation'].values, df_moderate['orientation'].values, df_rough['orientation'].values]),
+        'tank': np.concatenate([df_calm['tank'].values, df_moderate['tank'].values, df_rough['tank'].values]),
+        'Condition': ['calm'] * len(df_calm) + ['moderate'] * len(df_moderate) + ['rough'] * len(df_rough)}
 
 df = pd.DataFrame(data)
 numobs = []
@@ -295,7 +290,7 @@ for variable in ['dy_mean', 'vw_mean']:
 
 
 ### Make the plot
-conditions = ['still', 'breeze', 'stormy']
+conditions = ['calm', 'moderate', 'rough']
 colors = sns.color_palette("Blues", 4)[1:]
 # colors = sns.color_palette("Set2", 3)
 
@@ -360,7 +355,7 @@ curve_width = viol_curve_frac * xlim_viol / max(dens.max() for dens in densities
 
 for ax, condition, color in zip(axes_viol, conditions, colors):
 
-    if condition != 'still':
+    if condition != 'calm':
         ax.tick_params(axis='y', labelleft=False)
         ax.set_yticklabels([])
                 
@@ -393,7 +388,7 @@ for ax, condition, color in zip(axes_viol, conditions, colors):
             ha='left', va='top', fontsize=8, zorder=6)
 
     ### Styling
-    # if condition == 'breeze':
+    # if condition == 'moderate':
     #     ax.set_title('Distribution of dy', fontsize=10, pad=5)
     ax.set_xlabel(condition, fontsize=10)
 
@@ -439,7 +434,7 @@ if not TEST:
 
 # Make the plot with individual overlay for each tank, to show variability across tanks, and mean ± SD for each condition
 
-conditions = ['still', 'breeze', 'stormy']
+conditions = ['calm', 'moderate', 'rough']
 # colors = sns.color_palette("Blues", 4)[1:]
 colors = ["#0072B2","#B20000", "#E69F00", "#009E73", "#CC79A7"][:len(tanks)]
 
@@ -516,7 +511,7 @@ curve_width = viol_curve_frac * xlim_viol / peak_viol
 
 for ax, condition in zip(axes_viol, conditions):
 
-    if condition != 'still':
+    if condition != 'calm':
         ax.tick_params(axis='y', labelleft=False)
         ax.set_yticklabels([])
                 
@@ -568,7 +563,7 @@ for ax, condition in zip(axes_viol, conditions):
     # std_val = np.std(data)
 
     ### Styling
-    # if condition == 'breeze':
+    # if condition == 'moderate':
     #     ax.set_title('Distribution of dy', fontsize=10, pad=5)
     ax.set_xlabel(condition, fontsize=10)
 
@@ -653,7 +648,7 @@ dfs_control = []
 
 for measurement_i in control_measurements:
     path_to_trajectories_i = os.path.join(path_to_tracking_data, measurement_i, "trajectories_scaled")
-    df_i = pickle.load(open(os.path.join(path_to_trajectories_i, "traj_nothing_scaled.pkl"), "rb"))
+    df_i = pickle.load(open(os.path.join(path_to_trajectories_i, "traj_control_scaled.pkl"), "rb"))
 
     df_i = add_smooth_dy(df_i)   # same rolling mean as the treatments
     df_i["Species"] = species_labels[measurement_i]
@@ -718,7 +713,7 @@ points_scatter = control_plot_settings["points_scatter"]
 
 blue_colors = sns.color_palette("Blues", 4)[1:]
 
-# color control is slightly darker than stormy
+# color control is slightly darker than rough
 color_control = sns.color_palette("Blues", 4)[2]
 tank_colors = ["#0072B2", "#B20000", "#E69F00", "#009E73", "#CC79A7"]
 

@@ -1,13 +1,3 @@
-"""Python translation of compiled_code_for_publication.r.
-
-The script keeps the original staged workflow:
-1. Load ADCP backscatter data
-2. Detect ascent and descent transitions
-3. Estimate slopes around the transitions
-4. Join weather and wave data
-5. Build the publication figure
-"""
-
 #%% Load packages
 from __future__ import annotations
 
@@ -130,12 +120,15 @@ weatherdata["date"] = pd.to_datetime(weatherdata["date"], format="%Y.%m.%d")
 weatherdata["time_utc"] = pd.to_timedelta(weatherdata["time_utc"].astype(str))
 weatherdata["datetime"] = weatherdata["date"] + weatherdata["time_utc"]  
 
-# Read wave data
+# Read wave data. The column "wave" is the original significant wave height; "smooth" is the same
+# series after a Hampel filter that removes outliers for visualisation, applied in R with
+#     w_truba$smooth <- pracma::hampel(w_truba$wave, k = 40, t0 = 3)$y
+# (half-window of 40 samples, outliers more than 3 median absolute deviations from the local median)
 wavedata = pd.read_csv(wave_path)
 wavedata["time"] = pd.to_datetime(wavedata["time"])
 
-# Read ADCP backscatter data
-heat = loadmat(mat_path, squeeze_me=True, struct_as_record=False)
+# Read ADCP backscatter data (30 s resolution: the 1 Hz data averaged over every 30 s)
+heat =loadmat(mat_path, squeeze_me=True, struct_as_record=False)
 
 # adjust timezones
 heat["tm"] = heat["tm"]  # already in CEST
@@ -192,7 +185,8 @@ for day_value, day_df in df.groupby("day", sort=True):
 results_evening = pd.concat(results_evening_rows, ignore_index=True) if results_evening_rows else pd.DataFrame()
 results_morning = pd.concat(results_morning_rows, ignore_index=True) if results_morning_rows else pd.DataFrame()
 
-# Manual exclusions 
+# Manual exclusions: these detected events were removed after visual inspection
+# (row numbers refer to the tables of all detected rise/fall runs above)
 if not results_morning.empty:
     manual_drop_morning = [184, 185, 192, 193, 194, 195, 201]
     results_morning = results_morning.drop(index=[idx for idx in manual_drop_morning if idx in results_morning.index])
@@ -271,18 +265,57 @@ for _, row in events.iterrows():
 
 df_slopes = pd.DataFrame(df_slopes_rows)
 
-#%% Integrate the area under the curve for each transition event
+#%% Area under the curve (AUC) of each nightly migration peak
+# The AUC of each peak is integrated between the smoothed backscatter and its lower envelope,
+# from midday to the next midday (see the AUC loop in the diagnostic plot below).
 values = df["value"].to_numpy()
 values_smooth = df["smooth"].to_numpy()
 time_hours = (df["time"] - df["time"].min()).dt.total_seconds().to_numpy() / 3600.0
-# For each date, find the time closest to 12:00:00 and store the index of that time in a list
 
+# For each date, find the time closest to 12:00:00; these are the boundaries of the AUC integration
 midday_points_idx = []
 for day_value, day_df in df.groupby("day", sort=True):
     midday_time = pd.Timestamp(day_value) + pd.Timedelta(hours=12)
     closest_time_idx = (day_df["time"] - midday_time).abs().idxmin()
     midday_points_idx.append(closest_time_idx)
 
+### Lower envelope (used in the analysis): the daytime baseline below each nightly peak
+# Minima of the smoothed values, at least 18 h apart
+min_peak_distance = 18 / (time_hours[1] - time_hours[0])  # [samples]
+min_peak_idx, _ = find_peaks(-values_smooth, distance=min_peak_distance, prominence=np.nanstd(values_smooth) * 0.1)
+
+min_peak_times = time_hours[min_peak_idx]
+min_peak_vals = values_smooth[min_peak_idx]
+
+# Days without a detected minimum: add the smoothed value at the expected time
+# (every 24 h from the first minimum, 27 days in the record; a minimum within 10 h counts as found)
+t0 = min_peak_times[0]
+expected = t0 + 24 * np.arange(27)
+tol = 10  # [h]
+for te in expected:
+    nearest = min_peak_times[np.argmin(np.abs(min_peak_times - te))]
+    if abs(nearest - te) > tol:
+        index = np.argmin(np.abs(time_hours - te))
+        min_peak_times = np.append(min_peak_times, te)
+        min_peak_vals = np.append(min_peak_vals, values_smooth[index])
+        min_peak_idx = np.append(min_peak_idx, index)
+
+# Sort the minima after adding the missing ones
+sorted_idx = np.argsort(min_peak_times)
+min_peak_times = min_peak_times[sorted_idx]
+min_peak_vals = min_peak_vals[sorted_idx]
+min_peak_idx = min_peak_idx[sorted_idx]
+
+# Spline through the minima, smoothed with the same 2 h rolling median as the data
+lower_envelope_spline = CubicSpline(min_peak_times, min_peak_vals, bc_type="natural", extrapolate=True)
+lower_envelope = lower_envelope_spline(time_hours)
+lower_envelope = pd.Series(lower_envelope).rolling(window=241, center=True, min_periods=1).median().to_numpy()
+lower_envelope = np.clip(lower_envelope, 0, None)
+
+### Supporting fit (NOT used in the statistics or in figure 4)
+# A harmonic fit of the daily cycle (24 h period, 10 harmonics), modulated by the mean of the
+# upper and lower envelopes. It is only drawn in the diagnostic figure below, to show that the
+# lower envelope follows the daily cycle of the backscatter.
 base_period_hours = 24.0
 n_waves = 10
 omega = 2 * np.pi / base_period_hours
@@ -291,70 +324,23 @@ basis = [np.ones_like(time_hours)]
 for harmonic in range(1, n_waves + 1):
     basis.append(np.sin(harmonic * omega * time_hours))
     basis.append(np.cos(harmonic * omega * time_hours))
-
 design_matrix = np.column_stack(basis)
 
 finite_mask = np.isfinite(values) & np.isfinite(time_hours)
 coefficients, *_ = np.linalg.lstsq(design_matrix[finite_mask], values[finite_mask], rcond=None)
-carrier = design_matrix @ coefficients
+harmonic_fit = design_matrix @ coefficients
 
-# Find max peaks in the smoothed values to construct the upper envelope
-min_peak_distance = 18 / (time_hours[1]-time_hours[0])  
-peak_idx, _ = find_peaks(values_smooth, distance=min_peak_distance, prominence=np.nanstd(values_smooth) * 0.1)
-
-max_peak_times = time_hours[peak_idx]
-max_peak_vals = values_smooth[peak_idx]
-
-upper_envelope_spline = CubicSpline(max_peak_times, max_peak_vals, bc_type="natural", extrapolate=True)
+# Upper envelope: spline through the maxima of the smoothed values (at least 18 h apart)
+max_peak_idx, _ = find_peaks(values_smooth, distance=min_peak_distance, prominence=np.nanstd(values_smooth) * 0.1)
+upper_envelope_spline = CubicSpline(time_hours[max_peak_idx], values_smooth[max_peak_idx], bc_type="natural", extrapolate=True)
 upper_envelope = upper_envelope_spline(time_hours)
 upper_envelope = pd.Series(upper_envelope).rolling(window=241, center=True, min_periods=1).median().to_numpy()
 upper_envelope = np.clip(upper_envelope, 0, None)
 
-# find min peaks in the smoothed values to construct the lower envelope
-min_peak_distance = 18 / (time_hours[1]-time_hours[0])  
-min_peak_idx, _ = find_peaks(-values_smooth, distance=min_peak_distance, prominence=np.nanstd(values_smooth) * 0.1)
-
-min_peak_times = time_hours[min_peak_idx]
-min_peak_vals = values_smooth[min_peak_idx]
-
-# interpolate the missing min peak times
-t0 = min_peak_times[0]
-expected = t0 + 24 * np.arange(27)
-
-tol = 10  # hours
-for te in expected:
-    nearest = min_peak_times[np.argmin(np.abs(min_peak_times - te))]
-    if abs(nearest - te) <= tol:
-        # print(f"expected {te:.2f} -> matched {nearest:.2f}")
-        pass
-    else:
-        # print(f"expected {te:.2f} -> missing")
-        # print(f"Adding missing min peak at {te:.2f}")
-        min_peak_times = np.append(min_peak_times, te)
-        index = np.argmin(np.abs(time_hours - te))
-        # val = smooth_lookup.iloc[index]
-        min_peak_vals = np.append(min_peak_vals, values_smooth[index])
-        min_peak_idx = np.append(min_peak_idx, index)
-
-# sort the min peaks after adding missing ones
-sorted_idx = np.argsort(min_peak_times)
-min_peak_times = min_peak_times[sorted_idx]
-min_peak_vals = min_peak_vals[sorted_idx]
-min_peak_idx = min_peak_idx[sorted_idx]
-
-lower_envelope_spline = CubicSpline(min_peak_times, min_peak_vals, bc_type="natural", extrapolate=True)
-lower_envelope = lower_envelope_spline(time_hours)
-lower_envelope = pd.Series(lower_envelope).rolling(window=241, center=True, min_periods=1).median().to_numpy()
-lower_envelope = np.clip(lower_envelope, 0, None)
-
-envelope = (upper_envelope + lower_envelope) / 2.0
-
-# normalize carrier to +/-1 before modulation
-carrier_norm = carrier / np.nanmax(np.abs(carrier))
-
-# shift the modulation so the final curve is centered on the envelope
-final_fit = envelope * carrier_norm 
-final_fit = final_fit + (np.nanmean(envelope) - np.nanmean(final_fit))
+# Harmonic fit normalised to +/-1, scaled by the mean envelope and centred on it
+mean_envelope = (upper_envelope + lower_envelope) / 2.0
+modulated_fit = mean_envelope * harmonic_fit / np.nanmax(np.abs(harmonic_fit))
+modulated_fit = modulated_fit + (np.nanmean(mean_envelope) - np.nanmean(modulated_fit))
 
 weatherdata_time_hrs = (weatherdata["datetime"] - df["time"].min()).dt.total_seconds() / 3600.0
 wavedata_time_hrs = (wavedata["time"] - df["time"].min()).dt.total_seconds() / 3600.0
@@ -383,7 +369,10 @@ ax1.grid()
 ### Second panel: 
 ax2.scatter(time_hours, values, label="Original", color="lightgray", s = 0.1)
 ax2.plot(time_hours, values_smooth, label="Smoothed", color="purple", linewidth=0.8)
-ax2.plot(time_hours, lower_envelope, label="Lower Envelope", color="orange", linewidth=0.8)
+ax2.plot(time_hours, lower_envelope, label="Lower envelope (AUC baseline)", color="orange", linewidth=0.8)
+# Supporting fit, for comparison only (not used in the statistics)
+ax2.plot(time_hours, upper_envelope, label="Upper envelope (support)", color="grey", linewidth=0.6, linestyle="--")
+ax2.plot(time_hours, modulated_fit, label="Harmonic fit (support)", color="black", linewidth=0.6, linestyle=":")
 # ax2.scatter(min_peak_times, min_peak_vals, label="Min Peaks", color="blue", s=15)
 # ax2.scatter(time_hours[midday_points_idx], values_smooth[midday_points_idx], label="Midday Points", color="red", s=15)
 
@@ -437,9 +426,7 @@ plt.ylabel("AUC")
 plt.title("Area Under the Curve for Each Peak")
 plt.grid()
 
-df["sin_fit"] = carrier
-df["envelope"] = lower_envelope
-df["final_fit"] = final_fit
+df["lower_envelope"] = lower_envelope
 
 #%% Weather and wave data
 
@@ -641,9 +628,7 @@ def depth_to_intensity(y):
 # Rescale smooth values to depth scale for plotting
 df["scaled_smooth"] = rescale_to_depth(df["smooth"])
 df["scaled_smooth_w"] = rescale_to_depth(df["smooth"])
-df["sin_fit_scaled"] = rescale_to_depth(df["sin_fit"])
-df["envelope_scaled"] = rescale_to_depth(df["envelope"])
-df["final_fit_scaled"] = rescale_to_depth(df["final_fit"])
+df["lower_envelope_scaled"] = rescale_to_depth(df["lower_envelope"])
 smooth_lookup = df.set_index("time")["smooth"]
  
 # Rescale smooth values for evening and morning events    
@@ -770,10 +755,10 @@ ax_c.imshow(sub_matrix.to_numpy(), aspect="auto", origin="upper", extent=sub_ext
 
 # Overlay the smoothed line
 ax_c.plot(mdates.date2num(df["time"]), df["scaled_smooth"], color="#9c2727", linewidth=0.7)
-ax_c.plot(mdates.date2num(df["time"]), df["envelope_scaled"], color="darkgreen", linewidth=0.7)
+ax_c.plot(mdates.date2num(df["time"]), df["lower_envelope_scaled"], color="darkgreen", linewidth=0.7)
 
 # shade are between smoothed line and envelope
-ax_c.fill_between(mdates.date2num(df["time"]), df["scaled_smooth"], df["envelope_scaled"], where=df["scaled_smooth"] > df["envelope_scaled"], color="darkgreen", alpha=0.3, label = 'AUC')
+ax_c.fill_between(mdates.date2num(df["time"]), df["scaled_smooth"], df["lower_envelope_scaled"], where=df["scaled_smooth"] > df["lower_envelope_scaled"], color="darkgreen", alpha=0.3, label = 'AUC')
 
 # Overlay the slope lines
 for idx, slope_row in df_slopes.iterrows():
