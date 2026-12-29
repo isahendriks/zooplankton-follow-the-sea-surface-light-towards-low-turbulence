@@ -4,14 +4,21 @@ Kinematic-simulation model of 2D isotropic turbulence.
 The velocity field is a sum of N random Fourier modes whose amplitudes follow the
 Kolmogorov -5/3 energy spectrum and which are divergence-free by construction:
 
-    u(x, t) = sum_n  A_n cos(k_n . x + omega_n t) + B_n sin(k_n . x + omega_n t)
+    u(x, t) = sum_n  A_n cos(k_n . x + omega_n t + psi_n) + B_n sin(k_n . x + omega_n t + psi_n)
 
-This module only defines functions; it is imported by coupled_simulation.py and
+with a random phase offset psi_n per mode. This module only defines functions; it is imported by coupled_simulation.py and
 validate_turbulence_model.py. Lengths are in mm and times in s, so the dissipation
 rate epsilon is in mm^2/s^3 and the viscosity nu in mm^2/s (1 m^2/s^3 = 1e6 mm^2/s^3).
 """
 
 import numpy as np
+
+
+# Prefactor C of the energy spectrum E(k) = C * epsilon^(2/3) * k^(-5/3): 2/3 of the Kolmogorov
+# constant C_K = 1.5. The 2D field then has the same in-plane velocity variance as a plane slice
+# of 3D turbulence with the same epsilon (a slice holds 2 of the 3 velocity components).
+KOLMOGOROV_CONSTANT = 1.5
+SPECTRUM_PREFACTOR = (2 / 3) * KOLMOGOROV_CONSTANT
 
 
 def generate_field_params(epsilon, nu, N, L):
@@ -32,13 +39,13 @@ def generate_field_params(epsilon, nu, N, L):
         A_n:     (N, 2) amplitudes of the cosine terms [mm/s]
         B_n:     (N, 2) amplitudes of the sine terms [mm/s]
         omega_n: (N,)   temporal frequencies [rad/s]
+        psi_n:   (N,)   random phase offsets [rad]
     """
     eta = (nu**3 / epsilon) ** (1 / 4)  # Kolmogorov length scale [mm]
     dx_physics = eta / 2                # smallest eddy the Fourier modes need to represent [mm]
 
     # Amplitude of the 2D energy spectrum E(k) = E0 * k^(-5/3)
-    # (3D equivalent: 1.5 * epsilon**(2/3) * (1 - (eta/L)**(4/3))**(-1))
-    E0 = (2 / (3 * (2 * np.pi) ** (4 / 3))) * epsilon ** (2 / 3) * (1 - (eta / L) ** (4 / 3)) ** (-1)
+    E0 = SPECTRUM_PREFACTOR * epsilon ** (2 / 3) * (1 - (eta / L) ** (4 / 3)) ** (-1)
 
     # Wavenumbers: geometric series from the largest eddy (L) down to the dissipation scale (eta)
     k_min = 2 * np.pi / L
@@ -67,7 +74,11 @@ def generate_field_params(epsilon, nu, N, L):
     k_n = np.array([k_values * np.sin(angles), k_values * np.cos(angles)]).T.astype(np.float32)
     omega_n = omega_n.astype(np.float32)
 
-    return dict(k_n=k_n, A_n=A_n, B_n=B_n, omega_n=omega_n)
+    # Random phase offset of each mode. Without it all modes are in phase at x = 0, t = 0, so they
+    # add up coherently near the origin and the flow there is much stronger than in the rest of the tank.
+    psi_n = (2 * np.pi * np.random.rand(N)).astype(np.float32)
+
+    return dict(k_n=k_n, A_n=A_n, B_n=B_n, omega_n=omega_n, psi_n=psi_n)
 
 
 def create_velocity_field(epsilon, nu, N, L, grid_size, tank_size, timesteps, fps):
@@ -94,8 +105,8 @@ def create_velocity_field(epsilon, nu, N, L, grid_size, tank_size, timesteps, fp
     X, Y = np.meshgrid(x, y)
     positions = np.stack([X.ravel(), Y.ravel()], axis=-1)  # (grid_size^2, 2)
 
-    # The spatial part of the phase does not change in time, so compute it once
-    spatial_phase = positions @ k_n.T  # (grid_size^2, N)
+    # The spatial part of the phase (with the random offsets) does not change in time, so compute it once
+    spatial_phase = positions @ k_n.T + field_params["psi_n"]  # (grid_size^2, N)
 
     velocity_field = np.zeros((timesteps, grid_size, grid_size, 2), dtype=np.float32)
     for t in range(timesteps):
@@ -112,15 +123,15 @@ def create_velocity_field(epsilon, nu, N, L, grid_size, tank_size, timesteps, fp
 def velocity_at(field_params, positions, t):
     """Velocity (u_x, u_y) [mm/s] at positions (M, 2) [mm] and time t [s]."""
     k_n, A_n, B_n, omega_n = field_params["k_n"], field_params["A_n"], field_params["B_n"], field_params["omega_n"]
-    phase = positions @ k_n.T + omega_n[None, :] * t  # (M, N)
-    u = np.cos(phase) @ A_n + np.sin(phase) @ B_n     # (M, 2)
+    phase = positions @ k_n.T + omega_n[None, :] * t + field_params["psi_n"]  # (M, N)
+    u =np.cos(phase) @ A_n + np.sin(phase) @ B_n     # (M, 2)
     return u[:, 0], u[:, 1]
 
 
 def vorticity_at(field_params, positions, t):
     """Vorticity (curl of the velocity field) [1/s] at positions (M, 2) [mm] and time t [s]."""
     k_n, A_n, B_n, omega_n = field_params["k_n"], field_params["A_n"], field_params["B_n"], field_params["omega_n"]
-    phase = positions @ k_n.T + omega_n[None, :] * t  # (M, N)
+    phase = positions @ k_n.T + omega_n[None, :] * t + field_params["psi_n"]  # (M, N)
 
     alpha_n = A_n[:, 0] * k_n[:, 1] - A_n[:, 1] * k_n[:, 0]  # coefficient of sin(phase_n)
     beta_n = B_n[:, 1] * k_n[:, 0] - B_n[:, 0] * k_n[:, 1]   # coefficient of cos(phase_n)
